@@ -2,26 +2,51 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>recruit-agent call simulator</title>
+<!-- one request per family: Fontshare answers a combined request with the first family only -->
+<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=clash-display@500&display=swap">
+<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=general-sans@400,500,600&display=swap">
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
-  #log { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; min-height: 300px; margin-top: 1rem; }
-  .agent { color: #0b5; }
-  .candidate { color: #06c; }
-  .system { color: #999; font-style: italic; }
-  .latency { color: #999; font-size: 0.85em; }
-  button { font-size: 1rem; padding: 0.5rem 1rem; }
-  #status { font-weight: bold; }
+  :root { color-scheme: dark; --ground: #07090C; --raised: #10171A; --line: #1E2A2B; --edge: #2B3A3B; --ink: #EEF2F0; --muted: #94A3A0; --accent: #5EEAD4; --spark: #FBBF24; --bad: #F9B4A8; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--ground); color: var(--ink); font: 1rem/1.55 "General Sans", system-ui, sans-serif; }
+  main { max-width: 68rem; margin: 0 auto; padding: clamp(2rem, 8vh, 6rem) 1.25rem 3rem; display: grid; gap: 3rem; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  h1 { font: 500 clamp(2.25rem, 5vw, 3.5rem)/1.08 "Clash Display", "General Sans", sans-serif; margin: 0 0 1.25rem; }
+  p { color: var(--muted); max-width: 46ch; margin: 0 0 1rem; }
+  #meter { display: block; width: 100%; height: 72px; margin: 2rem 0; }
+  .buttons { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+  button { padding: .75rem 1.6rem; border-radius: 999px; border: 1px solid var(--edge); background: none; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  #startBtn { background: var(--accent); border-color: var(--accent); color: var(--ground); }
+  #stopBtn:not(:disabled):hover { border-color: var(--bad); color: var(--bad); }
+  #status::first-letter { text-transform: uppercase; }
+  .state { color: var(--muted); }
+  #log { background: var(--raised); border: 1px solid var(--line); border-radius: 16px; padding: 1.25rem; height: min(34rem, 70vh); overflow-y: auto; display: flex; flex-direction: column; gap: .5rem; }
+  #log:empty::before { content: "The transcript shows up here once the call starts, with how long each step took."; color: var(--muted); margin: auto; max-width: 28ch; text-align: center; }
+  .agent { background: var(--line); border-radius: 14px 14px 14px 4px; padding: .7rem 1rem; align-self: flex-start; max-width: 85%; }
+  .candidate { background: #134440; border-radius: 14px 14px 4px 14px; padding: .7rem 1rem; align-self: flex-end; max-width: 85%; }
+  .latency { color: var(--muted); font-size: .8125rem; font-variant-numeric: tabular-nums; padding-left: .25rem; }
+  .system { color: var(--spark); font-size: .875rem; align-self: center; }
+  @media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); gap: 2rem; } }
 </style>
 </head>
 <body>
-  <h1>recruit-agent — call simulator</h1>
-  <p>Speak into your mic. Headphones recommended (barge-in relies on your mic
-     not hearing the agent's own voice from your speakers).</p>
-  <button id="startBtn">Start Call</button>
-  <button id="stopBtn" disabled>End Call</button>
-  <div>Status: <span id="status">idle</span></div>
-  <div id="log"></div>
+<main>
+  <div>
+    <h1>Take a screening call</h1>
+    <p>Speak into your microphone and the agent runs a recruiting screen. Interrupt it whenever you like and it stops talking.</p>
+    <p>Use headphones, or it will hear its own voice and think you interrupted.</p>
+    <canvas id="meter" aria-hidden="true"></canvas>
+    <div class="buttons">
+      <button id="startBtn">Start call</button>
+      <button id="stopBtn" disabled>End call</button>
+      <span class="state" id="status" role="status">idle</span>
+    </div>
+  </div>
+  <div id="log" role="log" aria-label="Transcript"></div>
+</main>
 
 <script>
 const startBtn = document.getElementById('startBtn');
@@ -44,6 +69,32 @@ function log(cls, text) {
   logEl.appendChild(div);
   logEl.scrollTop = logEl.scrollHeight;
 }
+
+// The microphone's level over the last few seconds, so you can see that it hears you.
+const meter = document.getElementById('meter');
+const levels = new Array(64).fill(0);
+function drawMeter(samples) {
+  if (samples) {
+    let sum = 0;
+    for (const v of samples) sum += v * v;
+    levels.push(Math.min(1, Math.sqrt(sum / samples.length) * 6));
+    levels.shift();
+  }
+  const { clientWidth: w, clientHeight: h } = meter;
+  const dpr = window.devicePixelRatio || 1;
+  meter.width = w * dpr;
+  meter.height = h * dpr;
+  const ctx = meter.getContext('2d');
+  ctx.scale(dpr, dpr);
+  const step = w / levels.length;
+  levels.forEach((level, i) => {
+    const bar = Math.max(3, level * h);
+    ctx.fillStyle = level > 0.02 ? '#5EEAD4' : '#2B3A3B';
+    ctx.fillRect(i * step, (h - bar) / 2, Math.max(2, step - 4), bar);
+  });
+}
+drawMeter();
+window.addEventListener('resize', () => drawMeter());
 
 function resampleTo16k(float32, inputRate) {
   if (inputRate === 16000) return float32;
@@ -118,6 +169,7 @@ async function startCall() {
   processorNode.onaudioprocess = (e) => {
     if (ws.readyState !== WebSocket.OPEN) return;
     const input = e.inputBuffer.getChannelData(0);
+    drawMeter(input);
     const resampled = resampleTo16k(input, audioCtx.sampleRate);
     const int16 = floatToInt16(resampled);
     ws.send(int16.buffer);
@@ -129,18 +181,18 @@ async function startCall() {
       if (msg.type === 'agent_message') {
         pendingMeta = msg;
         const latency = msg.latency_ms
-          ? ` (stt=${msg.latency_ms.stt ?? '-'}ms llm=${msg.latency_ms.llm ?? '-'}ms tts=${msg.latency_ms.tts ?? '-'}ms)`
+          ? `heard in ${msg.latency_ms.stt ?? '-'} ms, thought for ${msg.latency_ms.llm ?? '-'} ms, spoke after ${msg.latency_ms.tts ?? '-'} ms`
           : '';
-        log('agent', `AGENT: ${msg.text}`);
+        log('agent', msg.text);
         if (latency) log('latency', latency.trim());
       } else if (msg.type === 'filler') {
         pendingMeta = msg;
-        log('latency', `(filler: "${msg.text}" -- real reply processing in the background)`);
+        log('latency', `Said "${msg.text}" while working on the reply`);
       } else if (msg.type === 'barge_in') {
         stopPlayback();
-        log('system', '(barge-in: agent audio cut)');
+        log('system', 'You interrupted, so the agent stopped');
       } else if (msg.type === 'call_ended') {
-        log('system', `--- call ended: ${msg.outcome} ---`);
+        log('system', `Call ended: ${msg.outcome}`);
         endCall();
       }
     } else {
